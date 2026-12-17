@@ -833,6 +833,8 @@ contains
         use inputPhysics
         use utils, only: terminate
         use turbAPI, only: turbSolveDDADI
+        use externalDCI, only: dciActive
+        use blockette, only: blocketteRes
         use solverUtils, only: timeStep, computeUtau
         use smoothers, only: rungeKuttaSmoother, DADISmoother
         use residuals, only: residual, initRes, sourceTerms
@@ -939,15 +941,17 @@ contains
             call turbSolveDDADI
         end if
 
-        ! Compute the time step.
-
-        call timeStep(.false.)
-
-        ! Compute the residual of the new solution on the ground level.
-
-        call initres(1_intType, nwf)
-        call sourceTerms()
-        call residual
+        if (dciActive) then
+            ! Rebuild derived fields, BC halos and the full residual from the
+            ! current state, as at a fresh solver entry after a CGNS restart.
+            call blocketteRes(useUpdateIntermed=.true.)
+            call timeStep(.false.)
+        else
+            call timeStep(.false.)
+            call initres(1_intType, nwf)
+            call sourceTerms()
+            call residual
+        end if
 
         ! Set some information for monitoring purposes
         approxTotalIts = approxTotalIts + 1

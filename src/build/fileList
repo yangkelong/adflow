@@ -24,6 +24,7 @@ fortranFiles=	ADT/adtUtils.F90\
 		modules/su_cgns.F90\
 		modules/constants.F90\
 		modules/killSignals.f90\
+		modules/externalDCI.F90\
 		modules/communication.F90\
 		modules/block.F90\
 		modules/blockPointers.F90\

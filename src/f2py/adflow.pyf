@@ -758,6 +758,33 @@ python module libadflow
            integer(kind=inttype), optional,intent(in),check(len(blocks)>=nblocks),depend(blocks) :: nblocks=len(blocks)
          end subroutine updaterotationrate
 
+         subroutine dcilayout(count,layout)
+           integer(kind=inttype) intent(in) :: count
+           integer(kind=inttype) dimension(7,count),intent(out),depend(count) :: layout
+         end subroutine dcilayout
+         subroutine dciinit(mask,n,src,ns,dst,nr,sendcounts,recvcounts,np,columns,ng)
+           integer(kind=inttype) dimension(ng),intent(in) :: columns
+           integer(kind=inttype) intent(hide),depend(columns) :: ng=len(columns)
+           integer(kind=inttype) dimension(n),intent(in) :: mask
+           integer(kind=inttype) intent(hide),depend(mask) :: n=len(mask)
+           integer(kind=inttype) dimension(4,ns),intent(in) :: src
+           integer(kind=inttype) intent(hide),depend(src) :: ns=shape(src,1)
+           integer(kind=inttype) dimension(4,nr),intent(in) :: dst
+           integer(kind=inttype) intent(hide),depend(dst) :: nr=shape(dst,1)
+           integer(kind=inttype) dimension(np),intent(in) :: sendcounts,recvcounts
+           integer(kind=inttype) intent(hide),depend(sendcounts) :: np=len(sendcounts)
+         end subroutine dciinit
+         subroutine dcireadback(n,mask,counts,vars)
+           integer(kind=inttype) intent(in) :: n
+           integer(kind=inttype) dimension(n),intent(out),depend(n) :: mask
+           integer(kind=inttype) dimension(7),intent(out) :: counts
+           integer(kind=inttype) dimension(24),intent(out) :: vars
+         end subroutine dcireadback
+         subroutine dciprobe(n,fields,result)
+           integer(kind=inttype) intent(hide),depend(fields) :: n=shape(fields,1)
+           real(kind=realtype) dimension(6,n),intent(in) :: fields
+           real(kind=realtype) dimension(6,n),intent(out),depend(n) :: result
+         end subroutine dciprobe
          subroutine preprocessingoverset(flag,n, closedfamlist, nfam) ! in :test:preprocessingAPI.F90:preprocessingapi
            integer(kind=inttype) dimension(n) :: flag
            integer(kind=inttype), optional,intent(in),check(len(flag)>=n),depend(flag) :: n=len(flag)

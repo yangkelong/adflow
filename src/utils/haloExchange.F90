@@ -1,4 +1,5 @@
 module haloExchange
+    use externalDCI, only: dciActive, exchangeDCI
 
 contains
 
@@ -1496,8 +1497,12 @@ contains
         integer(kind=intType) :: d1, i1, j1, k1, d2, i2, j2, k2
         real(kind=realType), dimension(:), pointer :: weight
 
-        ! Send the variables. The data is first copied into
-        ! the send buffer after which the buffer is sent asap.
+        if (dciActive) then
+            call exchangeDCI(nVar)
+            ! Make fresh fringe values visible on both layers of split-block interfaces.
+            call wHalo1to1RealGeneric(nVar,level,sps,commPatternCell_2nd,internalCell_2nd)
+            return
+        end if
 
         ii = 1
         sends: do i = 1, commPattern(level, sps)%nProcSend

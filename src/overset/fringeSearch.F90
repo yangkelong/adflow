@@ -1,5 +1,6 @@
 subroutine fringeSearch(oBlock, oFringe)
 
+    use externalDCI, only: dciCounts
     use constants
     use block, only: fringeType
     use oversetData, only: oversetBlock, oversetFringe, localWallFringes, &
@@ -34,6 +35,7 @@ subroutine fringeSearch(oBlock, oFringe)
     integer(kind=intType), dimension(:), pointer :: frontLeaves
     integer(kind=intType), dimension(:), pointer :: frontLeavesNew
     type(fringeType) :: fringe
+    dciCounts(3)=dciCounts(3)+1
     nInterpol = 1 ! we get the ADT to compute the interpolated volume for us.
 
     ! Allocate the (pointer) memory that may be resized as necessary for

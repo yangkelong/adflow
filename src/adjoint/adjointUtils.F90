@@ -36,6 +36,7 @@ contains
         use turbMod
         use surfaceFamilies, only: fullFamList
         use oversetUtilities, only: fracToWeights
+        use externalDCI, only: dciActive
         use utils, only: EChk, setPointers, getDirAngle, setPointers_d
         use haloExchange, only: whalo2
         use masterRoutines, only: block_res_state, master
@@ -447,6 +448,10 @@ contains
                                             end do
                                         end if
 
+                                    else if (dciActive) then
+                                        ! Single unit-weight host column in the ANK preconditioner.
+                                        cols(1) = flowDoms(nn, level, sps)%gInd(1, i, j, k)
+                                        nCol = 1
                                     else
                                         do m = 1, 8
                                             cols(m) = flowDoms(nn, level, sps)%gInd(m, i, j, k)

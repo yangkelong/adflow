@@ -297,20 +297,34 @@ class ADFLOW(AeroSolver):
             name = getPy3SafeString(self.adflow.utils.getcgnszonename(i + 1).strip())
             self.CGNSZoneNameIDs[name] = i + 1
 
-        # Allocate the flag array we will use for the explicit hole cutting.
-        # This is modified in place as we go through each callback routine.
-        flag = numpy.zeros(n)
-
-        # Call the user supplied callback if necessary
-        self._oversetCutCallback(flag)
-        cutCallBackTime = time.time()
-
-        # also run through the surface callback routine
-        # the initialization is done separately in case we want to do
-        # full overset updates later on.
-        self._initializeExplicitSurfaceCallback()
-        self._oversetExplicitSurfaceCallback(flag)
-        explicitSurfaceCutTime = time.time()
+        external = self.getOption("externalDCIFile")
+        if external is None:
+            flag = numpy.zeros(n)
+            self._oversetCutCallback(flag)
+            cutCallBackTime = time.time()
+            self._initializeExplicitSurfaceCallback()
+            self._oversetExplicitSurfaceCallback(flag)
+            explicitSurfaceCutTime = time.time()
+        else:
+            cutCallBackTime = explicitSurfaceCutTime = time.time()
+            if (
+                self.getOption("oversetUpdateMode").lower() != "frozen"
+                or self.getOption("MGCycle").lower() != "sg"
+                or self.getOption("useZipperMesh")
+                or not self.getOption("ANKUseMatrixFree")
+                or self.getOption("ANKGlobalPreconditioner").lower() != "additive schwarz"
+                or self.getOption("useNKSolver")
+                or (self.getOption("useBlockettes") and not self.getOption("useANKSolver"))
+                or self.getOption("smoother").lower() not in ("runge-kutta", "dadi")
+                or self.getOption("equationMode").lower() != "steady"
+                or self.getOption("cutCallback") is not None
+                or self.getOption("explicitSurfaceCallback") is not None
+                or self.dtype != "d"
+            ):
+                raise ValueError(
+                    "Static external DCI requires real steady single-grid frozen Runge-Kutta, "
+                    "matrix-free ASM ANK or full-block RK/DADI, no cuts, zipper or NK"
+                )
 
         # Need to reset the oversetPriority option since the CGNSGrid
         # structure wasn't available before;
@@ -326,7 +340,12 @@ class ADFLOW(AeroSolver):
             self.closedFamilyGroup = "closedSurface"
 
         famList = self._getFamilyList(self.closedFamilyGroup)
-        self.adflow.preprocessingapi.preprocessingoverset(flag, famList)
+        if external is None:
+            self.adflow.preprocessingapi.preprocessingoverset(flag, famList)
+        else:
+            from .external_dci import install
+
+            install(self, external)
 
         oversetPreTime = time.time()
 
@@ -5745,6 +5764,7 @@ class ADFLOW(AeroSolver):
             "oversetLoadBalance": [bool, True],
             "debugZipper": [bool, False],
             "zipperSurfaceFamily": [(str, type(None)), None],
+            "externalDCIFile": [(str, type(None)), None],
             "cutCallback": [(types.FunctionType, type(None)), None],
             "explicitSurfaceCallback": [(types.FunctionType, type(None)), None],
             "oversetUpdateMode": [str, ["frozen", "fast", "full"]],
@@ -5966,6 +5986,7 @@ class ADFLOW(AeroSolver):
             "designsurfacefamily",
             "closedsurfacefamilies",
             "zippersurfacefamily",
+            "externaldcifile",
             "cutcallback",
             "explicitsurfacecallback",
             "useskewnesscheck",
@@ -6404,6 +6425,7 @@ class ADFLOW(AeroSolver):
             "closedsurfacefamilies",
             "zippersurfacefamily",
             "outputsurfacefamily",
+            "externaldcifile",
             "cutcallback",
             "explicitsurfacecallback",
             "infchangecorrection",

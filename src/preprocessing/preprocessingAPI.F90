@@ -237,6 +237,144 @@ contains
 
     end subroutine preprocessing
 
+    subroutine dciLayout(count, layout)
+        use constants
+        use block, only: flowDoms
+        implicit none
+        integer(kind=intType), intent(in) :: count
+        integer(kind=intType), intent(out) :: layout(7,count)
+        integer :: d
+        do d=1,count
+            associate (b=>flowDoms(d,1,1))
+                layout(:,d)=[b%cgnsBlockID,b%iBegOr,b%jBegOr,b%kBegOr,b%il-1,b%jl-1,b%kl-1]
+            end associate
+        end do
+    end subroutine dciLayout
+
+    subroutine dciInit(mask,n,src,ns,dst,nr,sendCounts,recvCounts,np,columns,ng)
+        use constants
+        use block, only: flowDoms, nDom
+        use externalDCI, only: installDCI, dciActive
+        use communication, only: commPatternCell_2nd, internalCell_2nd, nProc
+        use oversetUtilities, only: setIsHole, setIsReceiver, setIsCompute, setIblankArray
+        use oversetCommUtilities, only: exchangeStatus, emptyOversetComm
+        use zipperMesh, only: initBCDataIblank
+        use utils, only: terminate
+        implicit none
+        integer(kind=intType), intent(in) :: ng,columns(0:ng-1),n,ns,nr,np,mask(n),src(4,ns),dst(4,nr),sendCounts(np),recvCounts(np)
+        integer :: d,i,j,k,m
+        if (dciActive.or.size(flowDoms,2)/=1.or.size(flowDoms,3)/=1.or.np/=nProc) &
+            call terminate("dciInit","Expected one static, single-level DCI per instance")
+        call initialize_stencils()
+        call emptyOversetComm(1,1)
+        m=0
+        do d=1,nDom
+            associate (b=>flowDoms(d,1,1))
+                b%nOrphans=0
+                b%forcedRecv=0
+                b%status=0
+                do k=2,b%kl
+                    do j=2,b%jl
+                        do i=2,b%il
+                            m=m+1
+                            call setIsCompute(b%status(i,j,k),mask(m)==1)
+                            call setIsReceiver(b%status(i,j,k),mask(m)==-1)
+                            call setIsHole(b%status(i,j,k),mask(m)==0)
+                        end do
+                    end do
+                end do
+            end associate
+        end do
+        call exchangeStatus(1,1,commPatternCell_2nd,internalCell_2nd)
+        call setIblankArray(1,1)
+        call initBCDataIblank(1,1)
+        call installDCI(src,dst,sendCounts,recvCounts)
+        ! MPI rank-major ordering from setGlobalCellsAndNodes, including both halos.
+        m=0
+        do d=1,nDom
+            associate (b=>flowDoms(d,1,1))
+                allocate(b%gInd(8,0:b%ib,0:b%jb,0:b%kb))
+                b%gInd=-1
+                do k=0,b%kb
+                    do j=0,b%jb
+                        do i=0,b%ib
+                            if (b%iblank(i,j,k)/=-1) cycle
+                            if (b%globalCell(i,j,k)<0) call terminate("dciInit","No global fringe ID")
+                            b%gInd(1,i,j,k)=columns(b%globalCell(i,j,k))
+                            if (b%gInd(1,i,j,k)<0) call terminate("dciInit","Missing host column")
+                        end do
+                    end do
+                end do
+                m=m+count(b%gInd(1,2:b%il,2:b%jl,2:b%kl)>=0)
+            end associate
+        end do
+        if (m/=nr) call terminate("dciInit","Missing owned fringe")
+    end subroutine dciInit
+
+    subroutine dciReadback(n,mask,counts,vars)
+        use constants
+        use block, only: nDom,flowDoms
+        use externalDCI, only: dciCounts,dciVars
+        implicit none
+        integer(kind=intType), intent(in) :: n
+        integer(kind=intType), intent(out) :: mask(n),counts(7),vars(24)
+        integer :: d,m,nc
+        counts=dciCounts
+        vars=dciVars
+        m=0
+        do d=1,nDom
+            associate (b=>flowDoms(d,1,1))
+                nc=(b%il-1)*(b%jl-1)*(b%kl-1)
+                mask(m+1:m+nc)=reshape(b%iblank(2:b%il,2:b%jl,2:b%kl),[nc])
+                m=m+nc
+            end associate
+        end do
+    end subroutine dciReadback
+
+    ! Exercise the exact runtime dispatcher with private scratch fields so that
+    ! neither the restart state nor physical boundary/halo data are disturbed.
+    subroutine dciProbe(n,fields,result)
+        use constants
+        use block, only: flowDoms,nDom,rPtr
+        use haloExchange, only: wOversetGeneric
+        use communication, only: commPatternOverset, internalOverset
+        use externalDCI, only: dciCounts
+        implicit none
+        integer(kind=intType), intent(in) :: n
+        real(kind=realType), intent(in) :: fields(6,n)
+        real(kind=realType), intent(out) :: result(6,n)
+        type(rPtr) :: saved(6,nDom)
+        integer :: c,d,nc,m
+        dciCounts(6)=dciCounts(6)+1
+        m=0
+        do d=1,nDom
+            associate (b=>flowDoms(d,1,1))
+                nc=(b%il-1)*(b%jl-1)*(b%kl-1)
+                do c=1,6
+                    saved(c,d)%var=>b%realCommVars(c)%var
+                    allocate(b%realCommVars(c)%var(b%ib+1,b%jb+1,b%kb+1))
+                    b%realCommVars(c)%var=0
+                    b%realCommVars(c)%var(3:b%il+1,3:b%jl+1,3:b%kl+1)= &
+                        reshape(fields(c,m+1:m+nc),[b%il-1,b%jl-1,b%kl-1])
+                end do
+                m=m+nc
+            end associate
+        end do
+        call wOversetGeneric(6,1,1,commPatternOverset,internalOverset)
+        m=0
+        do d=1,nDom
+            associate (b=>flowDoms(d,1,1))
+                nc=(b%il-1)*(b%jl-1)*(b%kl-1)
+                do c=1,6
+                    result(c,m+1:m+nc)=reshape(b%realCommVars(c)%var(3:b%il+1,3:b%jl+1,3:b%kl+1),[nc])
+                    deallocate(b%realCommVars(c)%var)
+                    b%realCommVars(c)%var=>saved(c,d)%var
+                end do
+                m=m+nc
+            end associate
+        end do
+    end subroutine dciProbe
+
     subroutine preprocessingoverset(flag, n, closedFamList, nFam)
 
         use constants

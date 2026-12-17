@@ -1,4 +1,5 @@
 subroutine floodInteriorCells(level, sps)
+    use externalDCI, only: dciCounts
     use constants
     use communication, only: commPatternCell_1st, internalCell_1st, adflow_comm_world, myid
     use blockPointers, only: il, jl, kl, nx, ny, nz, ie, je, ke, ib, jb, kb, &
@@ -22,6 +23,7 @@ subroutine floodInteriorCells(level, sps)
     logical :: tmpSave
     integer(kind=intType), dimension(:, :, :), pointer :: changed
 
+    dciCounts(4)=dciCounts(4)+1
     ! Allocate pointer space for the integer flag communication
     do nn = 1, nDom
         call setPointers(nn, level, sps)

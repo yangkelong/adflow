@@ -1,4 +1,5 @@
 module oversetAPI
+    use externalDCI, only: dciCounts
     !       computeOversetInterpolation is the top level routine that
     !       implements the implicit hole cutting method for determing
     !       overset grid connectivitiies. It operates on a given multigrid
@@ -113,6 +114,7 @@ contains
         ! 步骤1：初始化。确保插值模板（stencils）已初始化。
         ! -----------------------------------------------------------------
 
+        dciCounts(2)=dciCounts(2)+1
         call initialize_stencils()
 
         ! -----------------------------------------------------------------
@@ -2375,6 +2377,7 @@ contains
         ! Working
         integer(kind=intType) :: i, j, k, ii, nn, sps, level
 
+        dciCounts(7)=dciCounts(7)+1
         level = 1
         ! Set iblank to -4 if the flag is true:
         ! 若 flag 为真，将 iblank 设为 -4（标记为 hole）。
