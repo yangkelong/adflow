@@ -1,5 +1,5 @@
 module haloExchange
-    use externalDCI, only: dciActive, exchangeDCI
+    use externalDCI, only: dciActive, exchangeDCI, gpuCellHalo
 
 contains
 
@@ -467,7 +467,9 @@ contains
             end if
 
             ! Run the generic exchange
-            call wHalo1to1RealGeneric(nVar, level, sps, commPattern, internal)
+            if (.not.gpuCellHalo(nVar,level,sps,internal(level))) then
+                call wHalo1to1RealGeneric(nVar, level, sps, commPattern, internal)
+            end if
 
             if (correctPeriodic) then
                 if (internal(level)%nPeriodic > 0) then
@@ -1500,7 +1502,9 @@ contains
         if (dciActive) then
             call exchangeDCI(nVar)
             ! Make fresh fringe values visible on both layers of split-block interfaces.
-            call wHalo1to1RealGeneric(nVar,level,sps,commPatternCell_2nd,internalCell_2nd)
+            if (.not.gpuCellHalo(nVar,level,sps,internalCell_2nd(level))) then
+                call wHalo1to1RealGeneric(nVar,level,sps,commPatternCell_2nd,internalCell_2nd)
+            end if
             return
         end if
 

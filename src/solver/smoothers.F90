@@ -88,6 +88,8 @@ contains
     !      ==================================================================
 
     subroutine executeRkStage
+        use gpu_bridge, only: gpu_enabled
+        use iso_c_binding, only: c_ptr, c_loc, c_null_ptr
         !
         !       executeRkStage executes one runge kutta stage. The stage
         !       number, rkStage, is defined in the local module iteration.
@@ -122,7 +124,17 @@ contains
         real(kind=realType) :: dt, currentCfl, gm1, gm53
         real(kind=realType) :: v2, ovr, dp, factK, ru, rv, rw
 
-        logical :: secondHalo, smoothResidual, correctForK
+        logical :: secondHalo, smoothResidual, correctForK, gpuRK
+        type(c_ptr) :: mu_ptr
+        interface
+            subroutine gpu_rk_stage(ni,nj,nk,q,pr,r,q0,pr0,dt,mu,scale,gam,rmin,pmin,gas,m0,t0,s0) &
+                    bind(C,name="adgpu_rk")
+                use iso_c_binding
+                integer(c_int),value :: ni,nj,nk
+                type(c_ptr),value :: q,pr,r,q0,pr0,dt,mu
+                real(c_double),value :: scale,gam,rmin,pmin,gas,m0,t0,s0
+            end subroutine
+        end interface
 
         ! Set the value of secondHalo and the current cfl number,
         ! depending on the situation. On the finest grid in the mg cycle
@@ -168,7 +180,10 @@ contains
         !
         ! Loop over the local number of blocks.
 
+        gpuRK = gpu_enabled() /= 0 .and. currentLevel == 1 .and. equationMode == steady .and. &
+                .not. (smoothResidual .or. correctForK .or. lowSpeedPreconditioner)
         domainsUpdate: do nn = 1, nDom
+            if (gpuRK) exit domainsUpdate
 
             ! Determine the equation mode solved.
 
@@ -289,6 +304,15 @@ contains
 
                 ! Possibility to smooth the updates.
 
+                if (gpuRK) then
+                    mu_ptr = c_null_ptr
+                    if (viscous) mu_ptr = c_loc(rlv)
+                    call gpu_rk_stage(il-1,jl-1,kl-1,c_loc(w),c_loc(p),c_loc(dw),c_loc(wn),c_loc(pn),c_loc(dtl), &
+                          mu_ptr,currentCfl*etaRk(rkStage),gammaConstant,1.e-4_realType*rhoInf,1.e-4_realType*pInfCorr, &
+                          RGas,muSuthDim/muRef,TSuthDim/TRef,SSuthDim/TRef)
+                    call computeEddyViscosity(.False.)
+                    cycle domainsState
+                end if
                 if (smoothResidual) then
                     call residualAveraging
                 end if

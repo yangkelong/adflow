@@ -155,6 +155,37 @@ class ADFLOW(AeroSolver):
             informs=informs,
         )
 
+        self.cuda = None
+        backend = self.getOption("computeBackend").lower()
+        if backend in ("cuda", "p1"):
+            import ctypes
+            allowed = {
+                "equationMode": ("steady",), "equationType": ("euler", "rans"),
+                "turbulenceModel": ("sa",), "turbulenceProduction": ("vorticity", "strain"),
+                "smoother": ("runge-kutta",), "MGCycle": ("sg",),
+                "discretization": ("central plus scalar dissipation",),
+                "oversetUpdateMode": ("frozen",), "resAveraging": ("never",),
+            }
+
+            if backend == "p1":
+                allowed["equationType"] = ("laminar ns", "rans")
+                allowed["turbulenceModel"] = ("sa", "menter sst")
+            bad = [k for k, values in allowed.items() if self.getOption(k).lower() not in values]
+            bad += [k for k in ("useGridMotion", "useBlockettes", "useANKSolver", "useNKSolver",
+                                "lowSpeedPreconditioner", "useQCR", "useWallFunctions", "useRotationSA")
+                    if self.getOption(k)]
+            if bad or self.comm.size not in ((1,2) if backend == 'p1' else (1,)) or self.dtype != "d":
+                raise ValueError("CUDA requires one real FP64 rank (P1 allows two) and static single-grid RK. "
+                                 "Unsupported options: " + ", ".join(bad))
+            if backend == "p1" and (
+                self.getOption("equationType").lower() not in ("rans", "laminar ns")
+                or self.getOption("nSubiterTurb") != 1 or self.getOption("useDissContinuation")
+            ):
+                raise ValueError("P1 requires static viscous flow with one turbulence subiteration.")
+            self.cuda = ctypes.CDLL("libadflow_cuda.so")
+            if self.cuda.adgpu_init() != 0:
+                raise RuntimeError("CUDA initialization failed. Select one visible GPU.")
+        self.adflow.gpu_bridge.gpu_set_backend({"cpu": 0, "cuda": 1, "p1": 2}[backend])
         baseClassTime = time.time()
         # Update turbresscale depending on the turbulence model specified
         self._updateTurbResScale()
@@ -1300,6 +1331,9 @@ class ADFLOW(AeroSolver):
             if wallTemperature is not None:
                 self.setWallTemperature(wallTemperature, groupName=groupName)
 
+            if getattr(self, "_p1_weights", None):
+                from .weighted import install as register_weights
+                register_weights(self, self._p1_weights)
             self.adflow.solvers.solver()
         elif mode == "unsteady":
             # Initialization specific for unsteady simulation
@@ -5764,6 +5798,7 @@ class ADFLOW(AeroSolver):
             "oversetLoadBalance": [bool, True],
             "debugZipper": [bool, False],
             "zipperSurfaceFamily": [(str, type(None)), None],
+            "computeBackend": [str, ["cpu", "cuda", "p1"]],
             "externalDCIFile": [(str, type(None)), None],
             "cutCallback": [(types.FunctionType, type(None)), None],
             "explicitSurfaceCallback": [(types.FunctionType, type(None)), None],
@@ -5986,6 +6021,7 @@ class ADFLOW(AeroSolver):
             "designsurfacefamily",
             "closedsurfacefamilies",
             "zippersurfacefamily",
+            "computebackend",
             "externaldcifile",
             "cutcallback",
             "explicitsurfacecallback",
@@ -6425,6 +6461,7 @@ class ADFLOW(AeroSolver):
             "closedsurfacefamilies",
             "zippersurfacefamily",
             "outputsurfacefamily",
+            "computebackend",
             "externaldcifile",
             "cutcallback",
             "explicitsurfacecallback",

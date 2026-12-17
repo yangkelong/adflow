@@ -52,7 +52,7 @@ contains
         use constants
         use blockPointers, only: ie, je, ke, il, jl, kl, w, p, rlv, rev, &
                                  radi, radj, radk, si, sj, sk, sFaceI, sfaceJ, sfaceK, dtl, gamma, vol, &
-                                 addGridVelocities, sectionID
+                                 addGridVelocities, sectionID, mgLevel, blockIsMoving
         use flowVarRefState, only: timeRef, eddyModel, gammaInf, pInfCorr, &
                                    viscous, rhoInf
         use inputDiscretization, only: adis, dirScaling, radiiNeededCoarse, &
@@ -62,7 +62,18 @@ contains
         use section, only: sections
         use inputTimeSpectral, only: nTimeIntervalsSpectral
         use utils, only: terminate
+        use gpu_bridge, only: gpu_enabled
+        use iso_c_binding, only: c_loc, c_ptr, c_null_ptr
         implicit none
+        interface
+            subroutine gpu_time_step(ni,nj,nk,q,press,gam,lam,eddy,volume,s1,s2,s3,r1,r2,r3,time, &
+                                     scale,pfloor,c2floor,acoustic,exponent,tiny,limit) bind(C,name="adf_gpu_time_step")
+                use iso_c_binding, only: c_double,c_int,c_ptr
+                integer(c_int), value :: ni,nj,nk,scale
+                type(c_ptr), value :: q,press,gam,lam,eddy,volume,s1,s2,s3,r1,r2,r3,time
+                real(c_double), value :: pfloor,c2floor,acoustic,exponent,tiny,limit
+            end subroutine gpu_time_step
+        end interface
         !
         !      Subroutine argument.
         !
@@ -83,6 +94,7 @@ contains
         real(kind=realType) :: sFace, tmp
 
         logical :: radiiNeeded, doScaling
+        type(c_ptr) :: stepPtr, lamPtr, eddyPtr
 
         ! Determine whether or not the spectral radii are needed for the
         ! flux computation.
@@ -104,6 +116,25 @@ contains
         clim2 = 0.000001_realType * gammaInf * pInfCorr / rhoInf
 
         doScaling = (dirScaling .and. currentLevel <= groundLevel)
+
+        ! Only the fine-grid layout has matching strides for state and radii.
+        if (gpu_enabled() /= 0 .and. mgLevel == 1 .and. equationMode == steady .and. &
+            precond == noPrecond .and. .not. addGridVelocities .and. .not. blockIsMoving) then
+            stepPtr = c_null_ptr
+            lamPtr = c_null_ptr
+            eddyPtr = c_null_ptr
+            if (.not. onlyRadii) then
+                stepPtr = c_loc(dtl)
+                if (viscous) then
+                    lamPtr = c_loc(rlv)
+                    if (eddyModel) eddyPtr = c_loc(rev)
+                end if
+            end if
+            call gpu_time_step(ie,je,ke,c_loc(w),c_loc(p),c_loc(gamma),lamPtr,eddyPtr,c_loc(vol), &
+                               c_loc(si),c_loc(sj),c_loc(sk),c_loc(radI),c_loc(radJ),c_loc(radK),stepPtr, &
+                               merge(1,0,doScaling),plim,clim2,acousticScaleFactor,adis,eps,b)
+            return
+        end if
 
         ! Initialize sFace to zero. This value will be used if the
         ! block is not moving.

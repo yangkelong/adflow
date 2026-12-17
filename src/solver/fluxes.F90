@@ -9,14 +9,25 @@ contains
         !       block on the correct multigrid level.
         !
         use constants
-        use blockPointers, only: nx, il, ie, ny, jl, je, nz, kl, ke, spectralSol, &
+        use blockPointers, only: nx, il, ie, ny, jl, je, nz, kl, ke, spectralSol, mgLevel, &
                                  w, si, sj, sk, dw, porI, porJ, porK, &
                                  indFamilyI, indFamilyJ, indFamilyK, p, sFaceI, sFaceJ, sFaceK, nbkglobal, &
                                  addgridVelocities, blockIsMoving, vol, factFamilyI, factFamilyJ, factFamilyK
         use cgnsGrid, only: cgnsDoms, massFlowFamilyInv
         use flowVarRefState, only: timeRef
         use inputPhysics, only: equationMode
+        use gpu_bridge, only: gpu_enabled
+        use iso_c_binding, only: c_loc
         implicit none
+        interface
+            subroutine gpu_central(ni,nj,nk,q,press,res,s1,s2,s3,por1,por2,por3, &
+                                   ind1,ind2,ind3,fact1,fact2,fact3,mass,nfam) bind(C,name="adf_gpu_central")
+                use iso_c_binding, only: c_double,c_int,c_ptr
+                integer(c_int), value :: ni,nj,nk,nfam
+                type(c_ptr), value :: q,press,res,s1,s2,s3,por1,por2,por3,ind1,ind2,ind3,fact1,fact2,fact3
+                real(c_double), intent(inout) :: mass(*)
+            end subroutine gpu_central
+        end interface
         !
         !      Local variables.
         !
@@ -24,6 +35,15 @@ contains
         real(kind=realType) :: qsp, qsm, rqsp, rqsm, porVel, porFlux
         real(kind=realType) :: pa, fs, sFace, vnp, vnm
         real(kind=realType) :: wwx, wwy, wwz, rvol
+
+        ! Coarse levels borrow the fine grid residual, with different strides.
+        if (gpu_enabled() /= 0 .and. mgLevel == 1 .and. .not. addGridVelocities .and. .not. blockIsMoving) then
+            call gpu_central(nx,ny,nz,c_loc(w),c_loc(p),c_loc(dw),c_loc(si),c_loc(sj),c_loc(sk), &
+                             c_loc(porI),c_loc(porJ),c_loc(porK),c_loc(indFamilyI),c_loc(indFamilyJ),c_loc(indFamilyK), &
+                             c_loc(factFamilyI),c_loc(factFamilyJ),c_loc(factFamilyK), &
+                             massFlowFamilyInv(:,spectralSol),size(massFlowFamilyInv,1))
+            return
+        end if
 
         continue
         !$AD CHECKPOINT-START
@@ -1055,14 +1075,25 @@ contains
         !
         use constants
         use blockPointers, only: nx, ny, nz, il, jl, kl, ie, je, ke, ib, jb, kb, &
-                                 w, p, porI, porJ, porK, fw, radI, radJ, radK, gamma
+                                 w, p, porI, porJ, porK, fw, radI, radJ, radK, gamma, mgLevel
         use flowVarRefState, only: gammaInf, pInfCorr, rhoInf
         use inputDiscretization, only: vis2, vis4
         use inputIteration, only: useDissContinuation, dissContMagnitude, dissContMidpoint, dissContSharpness
         use inputPhysics, only: equations
         use iteration, only: rFil, totalR0, totalR
         use utils, only: myDim
+        use gpu_bridge, only: gpu_enabled
+        use iso_c_binding, only: c_loc
         implicit none
+        interface
+            subroutine gpu_jst(ni,nj,nk,q,press,f,gam,por1,por2,por3,r1,r2,r3, &
+                               entropy,lim,c2,c4,old) bind(C,name="adf_gpu_jst")
+                use iso_c_binding, only: c_double,c_int,c_ptr
+                integer(c_int), value :: ni,nj,nk,entropy
+                real(c_double), value :: lim,c2,c4,old
+                type(c_ptr), value :: q,press,f,gam,por1,por2,por3,r1,r2,r3
+            end subroutine gpu_jst
+        end interface
         !
         !      Local parameter.
         !
@@ -1078,6 +1109,7 @@ contains
         real(kind=realType) :: ddw1, ddw2, ddw3, ddw4, ddw5, fs
         real(kind=realType), dimension(1:ie, 1:je, 1:ke, 3) :: dss
         real(kind=realType), dimension(0:ib, 0:jb, 0:kb) :: ss
+        logical :: onDevice
 
         ! Check if rFil == 0. If so, the dissipative flux needs not to
         ! be computed.
@@ -1088,6 +1120,7 @@ contains
         ! For the inviscid case this is the pressure; for the viscous
         ! case it is the entropy.
 
+        onDevice = gpu_enabled() /= 0 .and. mgLevel == 1
         select case (equations)
         case (EulerEquations)
 
@@ -1102,7 +1135,7 @@ contains
             ! discretization, i.e. not including the corner halo's, but we'll
             ! just copy all anyway.
 
-            ss = P
+            if (.not. onDevice) ss = P
             !===============================================================
 
         case (NSEquations, RANSEquations)
@@ -1116,6 +1149,7 @@ contains
 
             ! Store the entropy in ss. See above.
 
+            if (.not. onDevice) then
 #ifdef TAPENADE_REVERSE
             !$AD II-LOOP
             do ii = 0, (ib + 1) * (jb + 1) * (kb + 1) - 1
@@ -1135,9 +1169,11 @@ contains
                 end do
             end do
 #endif
+            end if
         end select
 
         ! Compute the pressure sensor for each cell, in each direction:
+        if (.not. onDevice) then
 #ifdef TAPENADE_REVERSE
         !$AD II-LOOP
         do ii = 0, ie * je * ke - 1
@@ -1165,6 +1201,7 @@ contains
         end do
 #endif
 
+        end if
         ! Set the dissipation constants for the scheme.
         ! rFil and sFil are fractions used by the Runge-Kutta solver to compute residuals at intermediate steps.
         ! This means that fis2 and fis4 will be some fraction of vis2 and vis4, respectively.
@@ -1185,6 +1222,13 @@ contains
         end if
         fis4 = rFil * vis4
         sfil = one - rFil
+
+        if (onDevice) then
+            call gpu_jst(nx,ny,nz,c_loc(w),c_loc(p),c_loc(fw),c_loc(gamma),c_loc(porI),c_loc(porJ),c_loc(porK), &
+                         c_loc(radI),c_loc(radJ),c_loc(radK), &
+                         merge(0,1,equations == EulerEquations),sslim,fis2,fis4,sfil)
+            return
+        end if
 
         ! Initialize the dissipative residual to a certain times,
         ! possibly zero, the previously stored value. Owned cells
@@ -2545,8 +2589,26 @@ contains
         use iteration
 #ifndef USE_TAPENADE
         use solverUtils, only: utauWf
+        use flowUtils, only: useGpuViscous
+        use iso_c_binding, only: c_loc, c_ptr, c_null_ptr
 #endif
         implicit none
+#ifndef USE_TAPENADE
+        interface
+            subroutine gpu_viscous(ni, nj, nk, filter, pr, prt, state, sound, gam, lam, eddy, &
+                                   coords, volume, si, sj, sk, pi, pj, pk, res, nwall, wall) &
+                                   bind(C, name="adf_gpu_viscous")
+                use iso_c_binding, only: c_int, c_double, c_ptr
+                integer(c_int), value :: ni, nj, nk, nwall
+                real(c_double), value :: filter, pr, prt
+                type(c_ptr), value :: state, sound, gam, lam, eddy, coords, volume, si, sj, sk, pi, pj, pk, res
+                real(c_double), intent(out) :: wall(*)
+            end subroutine gpu_viscous
+        end interface
+        type(c_ptr) :: eddyPtr
+        integer(kind=intType) :: nwall, gpuWallOffset
+        real(kind=realType), allocatable :: wallData(:, :)
+#endif
         !
         !      Local parameter.
         !
@@ -2594,6 +2656,30 @@ contains
             storeWallTensor = .true.
         end if
 
+#ifndef USE_TAPENADE
+        if (useGpuViscous()) then
+            eddyPtr = c_null_ptr
+            if (eddyModel) eddyPtr = c_loc(rev)
+            nwall = 0
+            if (storeWallTensor .and. nViscBocos > 0) nwall = 2 * (ny * nz + nx * nz + nx * ny)
+            allocate(wallData(9, max(1, nwall)))
+            call gpu_viscous(nx, ny, nz, rFilv, prandtl, prandtlTurb, c_loc(w), c_loc(aa), c_loc(gamma), &
+                             c_loc(rlv), eddyPtr, c_loc(x), c_loc(vol), c_loc(si), c_loc(sj), c_loc(sk), &
+                             c_loc(porI), c_loc(porJ), c_loc(porK), c_loc(fw), nwall, wallData)
+            if (nwall > 0) then
+                gpuWallOffset = 0
+                call copyWall(viscIminPointer)
+                call copyWall(viscImaxPointer)
+                call copyWall(viscJminPointer)
+                call copyWall(viscJmaxPointer)
+                call copyWall(viscKminPointer)
+                call copyWall(viscKmaxPointer)
+            end if
+            deallocate(wallData)
+            call utauWF(rFilv)
+            return
+        end if
+#endif
         !
         !         viscous fluxes in the k-direction.
         !
@@ -3481,6 +3567,23 @@ contains
         ! Wall function is not ADed
 #ifndef USE_TAPENADE
         call utauWF(rFilv)
+
+    contains
+        subroutine copyWall(faceMap)
+            ! Each side is packed in transverse Fortran order, including
+            ! nonwall faces. Apply the same subface lookup as the CPU path.
+            integer(kind=intType), intent(in) :: faceMap(2:, 2:)
+            integer(kind=intType) :: a, b, sub
+            do b = 2, ubound(faceMap, 2)
+                do a = 2, ubound(faceMap, 1)
+                    gpuWallOffset = gpuWallOffset + 1
+                    sub = faceMap(a, b)
+                    if (sub <= 0) cycle
+                    viscSubface(sub)%tau(a, b, :) = wallData(1:6, gpuWallOffset)
+                    viscSubface(sub)%q(a, b, :) = wallData(7:9, gpuWallOffset)
+                end do
+            end do
+        end subroutine copyWall
 #endif
     end subroutine viscousFlux
 

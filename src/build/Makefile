@@ -5,7 +5,7 @@ include ../../config/config.mk
 EXTRA_FF90_FLAGS = $(shell bash ../../config/compilerCheck.sh $(FF90))
 
 # Group all the fortran, C and compiler flags together.
-FF90_ALL_FLAGS_NO_OPT   = $(FF90_FLAGS) $(EXTRA_FF90_FLAGS) $(CGNS_INCLUDE_FLAGS) -I. \
+FF90_ALL_FLAGS_NO_OPT   = $(FF90_FLAGS) $(EXTRA_FF90_FLAGS) $(CGNS_INCLUDE_FLAGS) -I. -I../gpu \
 		   $(PETSC_CC_INCLUDES) $(FF90_PRECISION_FLAGS)
 
 FF90_ALL_FLAGS = $(FF90_ALL_FLAGS_NO_OPT) $(FFXX_OPT_FLAGS)
@@ -134,6 +134,8 @@ python: lib ../f2py/adflow.pyf
 	$(FF90) $(FF90_ALL_FLAGS) -I./ -c libadflow-f2pywrappers2.f90
 
 # Final Link:
-	$(FF90) -shared $(PYTHON_OBJECTS) libadflow.a $(LINKER_ALL_FLAGS) -o libadflow.so
+	$(FF90) -shared $(PYTHON_OBJECTS) libadflow.a $(LINKER_ALL_FLAGS) -L../gpu -ladflow_cuda -o libadflow.so
 	$(PYTHON) importTest.py libadflow.so
 	mv libadflow.so ../../adflow
+
+multiGrid.o: $(wildcard ../gpu/*.inc)

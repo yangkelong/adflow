@@ -920,7 +920,7 @@ contains
                     do i = BCData(nn)%icBeg, BCData(nn)%icEnd
                         ii = max(2, min(i, iiMax))
 
-                        nu = rlv(jl, i, j) / w(il, i, j, irho)
+                        nu = rlv(il, i, j) / w(il, i, j, irho)
                         tmpd = one / (rkwBeta1 * (d2Wall(il, ii, jj)**2))
 
                         bmti2(i, j, itu1, itu1) = one

@@ -9,6 +9,12 @@ python module libadflow
        ! ############################################################################
        ! ADflow Modules
        ! ############################################################################
+       module gpu_bridge
+         subroutine gpu_set_backend(mode)
+           integer intent(in) :: mode
+         end subroutine gpu_set_backend
+       end module gpu_bridge
+
        module constants ! in :adflow:../../modules/constants.F90
          use precision
          integer parameter,optional :: maxstringlen   = 256

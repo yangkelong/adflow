@@ -890,6 +890,8 @@ contains
     ! Internal utilities
     ! ================================================
     subroutine solveState
+        use gpu_bridge, only: gpu_enabled
+        use multiGrid, only: begin_resident, download_resident
         !
         !       solveState computes either the steady or unsteady state
         !       vector for the multigrid level groundLevel, which can be
@@ -958,6 +960,66 @@ contains
 
         ! Allocate (or reallocate) the convergence array for this solveState.
         call allocConvArrays(nMGCycles)
+        ! P0 has its own closed RK loop. Never enter the staged free-stream
+        ! residual, convergenceInfo or host wall-integration routines here.
+        if (gpu_enabled()==2) then
+            block
+                use iso_c_binding
+                use block, only: nCellGlobal
+                use inputIteration, only: l2conv, l2convrel, maxL2DeviationFactor
+                use inputPhysics, only: liftDirection, dragDirection, lengthRef, machCoef, surfaceRef
+                use flowVarRefState, only: pRef, lRef, gammaInf
+                use iteration, only: rhoRes
+                use actuatorRegionData, only: nActuatorRegions
+                use utils, only: terminate
+                interface
+                    subroutine p0_run(steps,settings,completed,done,summary) bind(C,name='p0_run')
+                        use iso_c_binding
+                        integer(c_int),value :: steps
+                        integer(c_int),intent(out) :: completed,done
+                        real(c_double),intent(in) :: settings(*)
+                        real(c_double),intent(out) :: summary(*)
+                    end subroutine
+                end interface
+                character(len=8) :: method
+                integer(c_int) :: completed,done
+                real(c_double) :: summary(4),settings(14)
+                if (writeSolEachIter) call terminate("P0","Only explicit final output is supported")
+                if (timeLimit>zero .or. nActuatorRegions/=0) &
+                    call terminate("P0","Wall-time limits and actuator sources are unsupported")
+                settings = [real(nCellGlobal(1),c_double), l2conv, l2convrel, &
+                    real(merge(minIterNum,0_intType,rkReset),c_double), &
+                    liftDirection(1:3),dragDirection(1:3), &
+                    two/(gammaInf*machCoef**2*surfaceRef*LRef**2*pRef),lengthRef*Lref, &
+                    merge(totalR0,zero,freeStreamResSet),maxL2DeviationFactor]
+                call begin_resident()
+                call p0_run(nMGCycles,settings,completed,done,summary)
+                iterTot=completed
+                approxTotalIts=completed
+                call get_environment_variable("P1_METHOD",method)
+                iterType=merge("      BE","      RK",method=="be")
+                rhoResStart=summary(1)
+                totalRStart=summary(2)
+                rhoRes=summary(3)
+                totalR=summary(4)
+                totalRFinal=totalR
+                if (.not.freeStreamResSet) then
+                    rhoRes0=rhoResStart
+                    totalR0=totalRStart
+                    freeStreamResSet=.true.
+                end if
+                converged=btest(done,0)
+                routineFailed=btest(done,1)
+                if (done==-2) then
+                    routineFailed=.true.
+                    converged=.false.
+                end if
+                if (done==-1) call terminate("P0","Non-finite GPU state or residual")
+                call download_resident(.true.)
+            end block
+            return
+        end if
+
 
         ! Allocate space for storing hisotry of function evaluations for NK
         ! solver with non-monotone line search if necessary
@@ -1040,6 +1102,7 @@ contains
         ! Set the converged order factor now:
         ordersConverged = log10(totalR0 / totalRStart)
         ordersConvergedOld = ordersConverged
+
 
         nonlinearIteration: do while (approxTotalIts < nMGCycles)
 
@@ -1201,6 +1264,7 @@ contains
                     solFile = forcedVolumeFile
                 end if
 
+                call download_resident(.false.)
                 call writeSol(fullFamList, size(fullFamList))
 
                 ! Also write potential tecplot files. Note that we are not
@@ -1223,6 +1287,7 @@ contains
             end if
 
         end do nonLinearIteration
+        call download_resident(.true.)
 
         ! Restore the switch tol in case it was changed
         NK_switchtol = NK_SwitchTol_save
@@ -1236,6 +1301,7 @@ contains
     end subroutine solveState
 
     subroutine convergenceInfo
+        use multiGrid, only: residentRunning, residentMonitors
         !
         !       convergenceInfo computes and writes the convergence info to
         !       standard output. In spectral mode a convergence history for
@@ -1335,8 +1401,14 @@ contains
                 ! Determine the maximum values of the monitoring variables
                 ! of this block.
 
-                call maxHdiffMach(hdiffMax, MachMax)
-                call maxEddyv(eddyvisMax)
+                if (residentRunning) then
+                    hdiffMax=residentMonitors(8,nn)
+                    MachMax=residentMonitors(9,nn)
+                    eddyvisMax=residentMonitors(10,nn)
+                else
+                    call maxHdiffMach(hdiffMax, MachMax)
+                    call maxEddyv(eddyvisMax)
+                end if
 
                 ! Loop over the number of monitoring variables.
                 nMonitoringVar: do mm = 1, nMon
@@ -1346,25 +1418,53 @@ contains
                     select case (monNames(mm))
 
                     case ('totalR')
-                        call sumAllResiduals(mm)
+                        if (residentRunning) then
+                            monLoc(mm)=monLoc(mm)+residentMonitors(7,nn)
+                        else
+                            call sumAllResiduals(mm)
+                        end if
 
                     case (cgnsL2resRho)
-                        call sumResiduals(irho, mm)
+                        if (residentRunning) then
+                            monLoc(mm)=monLoc(mm)+residentMonitors(1,nn)
+                        else
+                            call sumResiduals(irho, mm)
+                        end if
 
                     case (cgnsL2resMomx)
-                        call sumResiduals(imx, mm)
+                        if (residentRunning) then
+                            monLoc(mm)=monLoc(mm)+residentMonitors(2,nn)
+                        else
+                            call sumResiduals(imx, mm)
+                        end if
 
                     case (cgnsL2resMomy)
-                        call sumResiduals(imy, mm)
+                        if (residentRunning) then
+                            monLoc(mm)=monLoc(mm)+residentMonitors(3,nn)
+                        else
+                            call sumResiduals(imy, mm)
+                        end if
 
                     case (cgnsL2resMomz)
-                        call sumResiduals(imz, mm)
+                        if (residentRunning) then
+                            monLoc(mm)=monLoc(mm)+residentMonitors(4,nn)
+                        else
+                            call sumResiduals(imz, mm)
+                        end if
 
                     case (cgnsL2resRhoe)
-                        call sumResiduals(irhoE, mm)
+                        if (residentRunning) then
+                            monLoc(mm)=monLoc(mm)+residentMonitors(5,nn)
+                        else
+                            call sumResiduals(irhoE, mm)
+                        end if
 
                     case (cgnsL2resNu, cgnsL2resK)
-                        call sumResiduals(itu1, mm)
+                        if (residentRunning) then
+                            monLoc(mm)=monLoc(mm)+residentMonitors(6,nn)
+                        else
+                            call sumResiduals(itu1, mm)
+                        end if
 
                     case (cgnsL2resOmega, cgnsL2resTau, cgnsL2resEpsilon)
                         call sumResiduals(itu2, mm)

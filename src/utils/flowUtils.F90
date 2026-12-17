@@ -1673,6 +1673,18 @@ contains
 
     end subroutine vectorRotation
 
+#ifndef USE_TAPENADE
+    logical function useGpuViscous()
+        use gpu_bridge, only: gpu_enabled
+        use blockPointers, only: blockIsMoving, addGridVelocities, mgLevel
+        use inputPhysics, only: useQCR
+        implicit none
+        ! fw, gamma and rlv retain fine-grid strides on coarse levels.
+        useGpuViscous = gpu_enabled() /= 0 .and. mgLevel == 1 .and. .not. useQCR .and. &
+                        .not. blockIsMoving .and. .not. addGridVelocities
+    end function useGpuViscous
+#endif
+
     subroutine allNodalGradients
         !
         !         nodalGradients computes the nodal velocity gradients and
@@ -1693,6 +1705,11 @@ contains
         real(kind=realType) :: oneOverV, ubar, vbar, wbar, a2
         real(kind=realType) :: sx, sx1, sy, sy1, sz, sz1
 
+#ifndef USE_TAPENADE
+        ! The full-block primal callers immediately call viscousFlux. On the
+        ! device this pair shares the gradient workspace without a host copy.
+        if (useGpuViscous()) return
+#endif
         ! Zero all nodeal gradients:
         ux = zero; uy = zero; uz = zero;
         vx = zero; vy = zero; vz = zero;

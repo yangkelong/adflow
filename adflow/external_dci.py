@@ -1,4 +1,4 @@
-"""Static, real-valued, single-grid external host-only connectivity."""
+"""Initialize static single-grid partition maps from HDF5 hosts or P1 CSR."""
 from hashlib import sha256
 from pathlib import Path
 
@@ -16,14 +16,39 @@ def install(solver, filename):
     comm = solver.comm
     lib = solver.adflow
     api = lib.preprocessingapi
-    with h5py.File(filename, "r") as f:
-        require(f.attrs["mode"] == "host_only", "only host_only is supported")
-        require(f.attrs["index_base"] == 1 and f.attrs["pointer_base"] == 0, "index convention")
-        dims, offsets, mask, rec, host, donor, ptr, weights = (
-            f[key][:] for key in ("dims", "block_ptr", "iblank", "receptor", "host", "donor", "row_ptr", "weight")
-        )
+    csr = Path(filename).suffix == ".npz"
+    if csr:
+        from .weighted import load
+        require(solver.getOption("computeBackend").lower()=="p1", "NPZ requires P1")
+        data = load(filename)
+        dims, mask = data["dims"], data["mask"]
+        offsets = np.r_[0,np.cumsum(np.prod(dims,axis=1))]
+        rid = data["receptor"]
+        # The inherited CPU initialization and PETSc sparsity builder require
+        # one SOLVE anchor. Resolve this only for setup. The GPU process uses
+        # every original donor, including fringe dependencies, every exchange.
+        did = data["donor"][data["offsets"][:-1]].copy()
+        for _ in range(len(rid)):
+            pending = np.flatnonzero(mask[did] == -1)
+            if not len(pending):
+                break
+            owner = np.full(len(mask),-1,np.int32)
+            owner[rid] = np.arange(len(rid))
+            next_id = did[owner[did[pending]]]
+            require(np.any(next_id!=did[pending]),"cyclic setup anchors")
+            did[pending] = next_id
+        require(np.all(mask[did]==1),"unresolved setup anchor")
+        solver._p1_weights = filename
+        del data
+    else:
+        with h5py.File(filename, "r") as f:
+            require(f.attrs["mode"] == "host_only", "only host_only is supported")
+            require(f.attrs["index_base"] == 1 and f.attrs["pointer_base"] == 0, "index convention")
+            dims, offsets, mask, rec, host, donor, ptr, weights = (
+                f[key][:] for key in ("dims", "block_ptr", "iblank", "receptor", "host", "donor", "row_ptr", "weight")
+            )
     require(np.array_equal(offsets, np.r_[0, np.cumsum(np.prod(dims, axis=1))]), "block offsets")
-    require(np.array_equal(ptr, np.arange(len(rec)+1)) and len(weights)==len(rec)
+    if not csr: require(np.array_equal(ptr, np.arange(len(rec)+1)) and len(weights)==len(rec)
             and np.all(weights==1) and np.array_equal(host, donor), "one unit-weight host per row required")
     require(len(mask)==offsets[-1] and np.isin(mask, [-1,0,1]).all(), "classification")
     names = {int(z): int(name.lower().removeprefix("zone")) for name,z in solver.CGNSZoneNameIDs.items()}
@@ -33,7 +58,11 @@ def install(solver, filename):
     # Only the partition boxes are gathered, never local cell arrays or solutions.
     layouts = comm.allgather(local)
     layers = max(int(t[3]+t[6]-1) for layout in layouts for t in layout)
-    require(np.all(dims[:,2]==1) and layers >= 1, "expected a single-plane source")
+    if csr:
+        require(layers==dims[:,2].max(), "spanwise extent")
+        layers = 1
+    else:
+        require(np.all(dims[:,2]==1) and layers >= 1, "expected a single-plane source")
     if layers > 1:
         # A unit-span extrusion preserves physical i,j and links within each plane.
         mask = np.concatenate([np.tile(mask[a:b],layers) for a,b in zip(offsets[:-1],offsets[1:])])
@@ -47,7 +76,7 @@ def install(solver, filename):
         require(np.all((b>=0)&(b<len(dims))) and np.all(t[:,1:]>=1) and np.all(t[:,1:]<=dims[b]),"IJK range")
         return offsets[b]+i+dims[b,0]*(j+dims[b,1]*k)
 
-    rid,did=indices(rec),indices(donor)
+    if not csr: rid,did=indices(rec),indices(donor)
     require(np.array_equal(np.sort(rid),np.flatnonzero(mask==-1)) and np.all(mask[did]==1),
             "fringes must be covered exactly once, hosts must be SOLVE")
     # Physical indices refer to unpartitioned CGNS zones.

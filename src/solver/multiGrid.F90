@@ -1,6 +1,11 @@
 module multigrid
-
+    logical, save :: residentRunning=.false.
+    real(kind=8), allocatable, save :: residentMonitors(:,:)
 contains
+#include "resident_setup.inc"
+#include "flux_setup.inc"
+#include "sa_setup.inc"
+#include "bc_setup.inc"
 
     subroutine transferToCoarseGrid
         !
@@ -851,6 +856,10 @@ contains
 
         ! Loop over the number of steps in cycling.
 
+        if (residentRunning) then
+            call resident_cycle()
+            return
+        end if
         mgLoop: do nn = 1, nstepsCycling
 
             ! Determine what must be done.

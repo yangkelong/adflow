@@ -23,10 +23,11 @@ contains
         !
         use constants
         use blockPointers, only: nDom, il, jl, kl, scratch, bmtj1, bmtj2, &
-                                 bmti1, bmti2, bmtk1, bmtk2
+                                 bmti1, bmti2, bmtk1, bmtk2, mgLevel, addGridVelocities
         use inputTimeSpectral, only: nTimeIntervalsSpectral
         use iteration, only: currentLevel
-        use inputPhysics, only: turbProd
+        use inputPhysics, only: turbProd, equationMode, wallFunctions, useRotationSA
+        use gpu_bridge, only: gpu_enabled
         use paramTurb
         use turbutils
         use turbBCRoutines
@@ -43,6 +44,16 @@ contains
 
         ! Set the arrays for the boundary condition treatment.
         call bcTurbTreatment
+
+        ! Static fine-grid SA only. Keep the ADflow BC and halo routines
+        ! on the host, including the second halo used by the limiter.
+        if (gpu_enabled() /= 0 .and. mgLevel == 1 .and. equationMode == steady .and. &
+            .not. addGridVelocities .and. .not. wallFunctions .and. .not. useRotationSA .and. &
+            (turbProd == strain .or. turbProd == vorticity)) then
+            call saGpuBlock(resOnly)
+            if (.not. resOnly) call applyAllTurbBCThisBlock(.true.)
+            return
+        end if
 
         ! Alloc central jacobian memory
         allocate (qq(2:il, 2:jl, 2:kl))
@@ -84,6 +95,95 @@ contains
 
         deallocate (qq)
     end subroutine sa_block
+
+    subroutine saGpuBlock(resOnly)
+        use iso_c_binding, only: c_int, c_double
+        use blockPointers, only: nx, ny, nz, il, jl, kl, sectionID, w, dw, scratch, &
+                                 rlv, rev, vol, volRef, si, sj, sk, d2Wall, iblank, &
+                                 bmti1, bmti2, bmtj1, bmtj2, bmtk1, bmtk2
+        use flowVarRefState, only: timeRef
+        use inputDiscretization, only: orderTurb, approxSA
+        use inputPhysics, only: turbProd, useft2SA
+        use inputIteration, only: turbRelax, alfaTurb
+        use iteration, only: groundLevel
+        use paramTurb
+        use section, only: sections
+        use turbMod, only: secondOrd
+        implicit none
+        logical, intent(in) :: resOnly
+        ! Keep the field order identical to SAParams in gpu/sa.cu.
+        type, bind(C) :: SAParams
+            integer(c_int) :: strainProd, ft2, approx, order2
+            real(c_double) :: cv13, kar2Inv, cw36, cb3Inv, cb1, cb2, cw1, cw2, ct3, ct4
+            real(c_double) :: omega(3), diagFactor, updateFactor
+        end type
+        interface
+            subroutine adflow_gpu_sa(ni, nj, nk, solve, p, state, mu, v, vref, &
+                                     ai, aj, ak, dist, mask, bc, output) bind(C)
+                import :: c_int, c_double, SAParams
+                integer(c_int), value :: ni, nj, nk, solve
+                type(SAParams), intent(in) :: p
+                real(c_double), intent(in) :: state(*), mu(*), v(*), vref(*), ai(*), aj(*), ak(*), dist(*)
+                integer(c_int), intent(in) :: mask(*)
+                real(c_double), intent(in) :: bc(*)
+                real(c_double), intent(out) :: output(*)
+            end subroutine
+        end interface
+        type(SAParams) :: p
+        real(c_double), allocatable :: bc(:, :), output(:, :, :, :)
+        integer :: i, j, k, m
+
+        cv13 = rsaCv1**3
+        kar2Inv = one / (rsaK**2)
+        cw36 = rsaCw3**6
+        cb3Inv = one / rsaCb3
+        secondOrd = (groundLevel == 1 .and. orderTurb == secondOrder)
+        p = SAParams(merge(1, 0, turbProd == strain), merge(1, 0, useft2SA), &
+                     merge(1, 0, approxSA), merge(1, 0, secondOrd), &
+                     cv13, kar2Inv, cw36, cb3Inv, rsaCb1, rsaCb2, rsaCw1, rsaCw2, rsaCt3, rsaCt4, &
+                     timeRef * sections(sectionID)%rotRate(1:3), one, one)
+
+        ! Pack the two end conditions per line together. Only the SA
+        ! diagonal is needed. A residual evaluation never reads the BC
+        ! Jacobian or returns an update.
+        if (resOnly) then
+            allocate (bc(2, 0), output(2:il, 2:jl, 2:kl, 2))
+        else
+            if (turbRelax == turbRelaxImplicit) p%diagFactor = one + (one - alfaTurb) / alfaTurb
+            if (turbRelax == turbRelaxExplicit) p%updateFactor = alfaTurb
+            allocate (bc(2, ny*nz + nx*nz + nx*ny), output(2:il, 2:jl, 2:kl, 4))
+            m = 0
+            do k = 2, kl
+                do j = 2, jl
+                    m = m + 1
+                    bc(1, m) = bmti1(j, k, itu1, itu1)
+                    bc(2, m) = bmti2(j, k, itu1, itu1)
+                end do
+            end do
+            do k = 2, kl
+                do i = 2, il
+                    m = m + 1
+                    bc(1, m) = bmtj1(i, k, itu1, itu1)
+                    bc(2, m) = bmtj2(i, k, itu1, itu1)
+                end do
+            end do
+            do j = 2, jl
+                do i = 2, il
+                    m = m + 1
+                    bc(1, m) = bmtk1(i, j, itu1, itu1)
+                    bc(2, m) = bmtk2(i, j, itu1, itu1)
+                end do
+            end do
+        end if
+        call adflow_gpu_sa(nx, ny, nz, merge(0, 1, resOnly), p, w, rlv, vol, volRef, &
+                           si, sj, sk, d2Wall, iblank, bc, output)
+        dw(2:il, 2:jl, 2:kl, itu1) = output(:, :, :, 1)
+        scratch(2:il, 2:jl, 2:kl, idvt) = output(:, :, :, 2)
+        if (.not. resOnly) then
+            w(2:il, 2:jl, 2:kl, itu1) = output(:, :, :, 3)
+            rev(2:il, 2:jl, 2:kl) = output(:, :, :, 4)
+        end if
+    end subroutine saGpuBlock
 #endif
 
     subroutine saSource
