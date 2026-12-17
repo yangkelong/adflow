@@ -765,7 +765,7 @@ bocos:do nn=1,nbocos
             else
               ii = 2
             end if
-            nu = rlv(jl, i, j)/w(il, i, j, irho)
+            nu = rlv(il, i, j)/w(il, i, j, irho)
             tmpd = one/(rkwbeta1*d2wall(il, ii, jj)**2)
             bmti2(i, j, itu1, itu1) = one
             bmti2(i, j, itu2, itu2) = one
