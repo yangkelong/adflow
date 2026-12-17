@@ -251,7 +251,7 @@ contains
         end do
     end subroutine dciLayout
 
-    subroutine dciInit(mask,n,src,ns,dst,nr,sendCounts,recvCounts,np,columns,ng)
+    subroutine dciInit(mask,n,src,ns,dst,nr,sendCounts,recvCounts,np,columns,ng,pc,slots,shape8)
         use constants
         use block, only: flowDoms, nDom
         use externalDCI, only: installDCI, dciActive
@@ -261,7 +261,9 @@ contains
         use zipperMesh, only: initBCDataIblank
         use utils, only: terminate
         implicit none
-        integer(kind=intType), intent(in) :: ng,columns(0:ng-1),n,ns,nr,np,mask(n),src(4,ns),dst(4,nr),sendCounts(np),recvCounts(np)
+        integer(kind=intType), intent(in) :: ng,columns(9,0:ng-1),n,ns,nr,np,mask(n),src(4,ns),dst(4,nr)
+        integer(kind=intType), intent(in) :: sendCounts(np),recvCounts(np),slots(9,nr)
+        real(kind=realType), intent(in) :: pc(9,0:ng-1),shape8(8,nr)
         integer :: d,i,j,k,m
         if (dciActive.or.size(flowDoms,2)/=1.or.size(flowDoms,3)/=1.or.np/=nProc) &
             call terminate("dciInit","Expected one static, single-level DCI per instance")
@@ -288,19 +290,19 @@ contains
         call exchangeStatus(1,1,commPatternCell_2nd,internalCell_2nd)
         call setIblankArray(1,1)
         call initBCDataIblank(1,1)
-        call installDCI(src,dst,sendCounts,recvCounts)
+        call installDCI(src,dst,sendCounts,recvCounts,pc,slots,shape8)
         ! MPI rank-major ordering from setGlobalCellsAndNodes, including both halos.
         m=0
         do d=1,nDom
             associate (b=>flowDoms(d,1,1))
-                allocate(b%gInd(8,0:b%ib,0:b%jb,0:b%kb))
+                allocate(b%gInd(9,0:b%ib,0:b%jb,0:b%kb))
                 b%gInd=-1
                 do k=0,b%kb
                     do j=0,b%jb
                         do i=0,b%ib
                             if (b%iblank(i,j,k)/=-1) cycle
                             if (b%globalCell(i,j,k)<0) call terminate("dciInit","No global fringe ID")
-                            b%gInd(1,i,j,k)=columns(b%globalCell(i,j,k))
+                            b%gInd(:,i,j,k)=columns(:,b%globalCell(i,j,k))
                             if (b%gInd(1,i,j,k)<0) call terminate("dciInit","Missing host column")
                         end do
                     end do

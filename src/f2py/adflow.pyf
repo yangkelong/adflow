@@ -762,9 +762,12 @@ python module libadflow
            integer(kind=inttype) intent(in) :: count
            integer(kind=inttype) dimension(7,count),intent(out),depend(count) :: layout
          end subroutine dcilayout
-         subroutine dciinit(mask,n,src,ns,dst,nr,sendcounts,recvcounts,np,columns,ng)
-           integer(kind=inttype) dimension(ng),intent(in) :: columns
-           integer(kind=inttype) intent(hide),depend(columns) :: ng=len(columns)
+         subroutine dciinit(mask,n,src,ns,dst,nr,sendcounts,recvcounts,np,columns,ng,pc,slots,shape8)
+           integer(kind=inttype) dimension(9,ng),intent(in) :: columns
+           integer(kind=inttype) intent(hide),depend(columns) :: ng=shape(columns,1)
+           real(kind=realtype) dimension(9,ng),intent(in),depend(ng) :: pc
+           integer(kind=inttype) dimension(9,nr),intent(in),depend(nr) :: slots
+           real(kind=realtype) dimension(8,nr),intent(in),depend(nr) :: shape8
            integer(kind=inttype) dimension(n),intent(in) :: mask
            integer(kind=inttype) intent(hide),depend(mask) :: n=len(mask)
            integer(kind=inttype) dimension(4,ns),intent(in) :: src

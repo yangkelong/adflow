@@ -36,7 +36,7 @@ contains
         use turbMod
         use surfaceFamilies, only: fullFamList
         use oversetUtilities, only: fracToWeights
-        use externalDCI, only: dciActive
+        use externalDCI, only: dciActive, dciPC
         use utils, only: EChk, setPointers, getDirAngle, setPointers_d
         use haloExchange, only: whalo2
         use masterRoutines, only: block_res_state, master
@@ -59,14 +59,14 @@ contains
         ! Local variables.
         integer(kind=intType) :: ierr, nn, sps, sps2, i, j, k, l, ll, ii, jj, kk
         integer(kind=intType) :: nColor, iColor, jColor, irow, icol, fmDim, frow
-        integer(kind=intType) :: nTransfer, nState, lStart, lEnd, tmp, icount, cols(8), nCol
+        integer(kind=intType) :: nTransfer, nState, lStart, lEnd, tmp, icount, cols(9), nCol
         integer(kind=intType) :: n_stencil, i_stencil, m, iFringe, fInd, lvl, orderturbsave
         integer(kind=intType), dimension(:, :), pointer :: stencil
         real(kind=alwaysRealType) :: delta_x, one_over_dx
-        real(kind=realType) :: weights(8), acousticScaleSave
+        real(kind=realType) :: weights(9), acousticScaleSave
         real(kind=realType), dimension(:, :), allocatable :: blk
         integer(kind=intType), dimension(2:10) :: coarseRows
-        integer(kind=intType), dimension(8, 2:10) :: coarseCols
+        integer(kind=intType), dimension(9, 2:10) :: coarseCols
         integer(kind=intType) :: iBeg, iEnd, jBeg, jEnd, mm, colInd
         logical :: resetToRANS, turbOnly, flowRes, turbRes, buildCoarseMats
 
@@ -449,9 +449,10 @@ contains
                                         end if
 
                                     else if (dciActive) then
-                                        ! Single unit-weight host column in the ANK preconditioner.
-                                        cols(1) = flowDoms(nn, level, sps)%gInd(1, i, j, k)
-                                        nCol = 1
+                                        ! Same two stages composed analytically for the ANK PC.
+                                        cols = flowDoms(nn, level, sps)%gInd(:, i, j, k)
+                                        weights = dciPC(:,flowDoms(nn, level, sps)%globalCell(i,j,k))
+                                        nCol = 9
                                     else
                                         do m = 1, 8
                                             cols(m) = flowDoms(nn, level, sps)%gInd(m, i, j, k)
@@ -466,7 +467,7 @@ contains
 
                                         fInd = fringePtr(1, i, j, k)
                                         call fracToWeights(flowDoms(nn, level, sps)%fringes(fInd)%donorFrac, &
-                                                           weights)
+                                                           weights(1:8))
                                         nCol = 8
                                     end if
 
@@ -1743,7 +1744,7 @@ contains
         ! Local Variables
         integer(kind=intType) :: nn, i, j, k, sps, ii, jj, kk, iii, jjj, kkk, n, m, gc
         integer(kind=intType) :: iRowStart, iRowEnd, ierr, fInd
-        integer(kind=intType), dimension((N_stencil - 1)*8 + 1) :: cellBuffer, dummy
+        integer(kind=intType), dimension(N_stencil*9) :: cellBuffer, dummy
         Vec offProcVec
         logical :: overset
         real(kind=realType), pointer :: tmpPointer(:)
@@ -1811,7 +1812,7 @@ contains
                                         ! the donors for this cell and add any
                                         ! entries that are real cells
                                         overset = .True.
-                                        do kk = 1, 8
+                                        do kk = 1, size(gInd,1)
                                             gc = gInd(kk, iii, jjj, kkk)
                                             if (gc >= 0) then
                                                 n = n + 1
