@@ -1331,8 +1331,8 @@ bocos:do nn=1,nbocos
               ii = 2
             end if
             temp0 = w(il, i, j, irho)
-            temp = rlv(jl, i, j)/temp0
-            nud = (rlvd(jl, i, j)-temp*wd(il, i, j, irho))/temp0
+            temp = rlv(il, i, j)/temp0
+            nud = (rlvd(il, i, j)-temp*wd(il, i, j, irho))/temp0
             nu = temp
             temp0 = one/(rkwbeta1*(d2wall(il, ii, jj)*d2wall(il, ii, jj)&
 &             ))
@@ -1706,7 +1706,7 @@ bocos:do nn=1,nbocos
             else
               ii = 2
             end if
-            nu = rlv(jl, i, j)/w(il, i, j, irho)
+            nu = rlv(il, i, j)/w(il, i, j, irho)
             tmpd = one/(rkwbeta1*d2wall(il, ii, jj)**2)
             bmti2(i, j, itu1, itu1) = one
             bmti2(i, j, itu2, itu2) = one
