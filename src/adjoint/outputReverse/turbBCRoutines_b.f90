@@ -1507,7 +1507,7 @@ bocos:do nn=1,nbocos
         end do
         do j=bcdata(nn)%jcend,bcdata(nn)%jcbeg,-1
           do i=bcdata(nn)%icend,bcdata(nn)%icbeg,-1
-            nu = rlv(jl, i, j)/w(il, i, j, irho)
+            nu = rlv(il, i, j)/w(il, i, j, irho)
             tmpd = one/(rkwbeta1*d2wall(il, ii, jj)**2)
             tempd = two*60.0_realtype*bvti2d(i, j, itu2)
             bvti2d(i, j, itu2) = 0.0_8
@@ -1517,8 +1517,8 @@ bocos:do nn=1,nbocos
             d2walld(il, ii, jj) = d2walld(il, ii, jj) - 2*d2wall(il, ii&
 &             , jj)*rkwbeta1*one*tmpdd/temp**2
             temp = w(il, i, j, irho)
-            rlvd(jl, i, j) = rlvd(jl, i, j) + nud/temp
-            wd(il, i, j, irho) = wd(il, i, j, irho) - rlv(jl, i, j)*nud/&
+            rlvd(il, i, j) = rlvd(il, i, j) + nud/temp
+            wd(il, i, j, irho) = wd(il, i, j, irho) - rlv(il, i, j)*nud/&
 &             temp**2
             call popcontrol1b(branch)
             if (branch .eq. 0) then
@@ -1950,7 +1950,7 @@ bocos:do nn=1,nbocos
             else
               ii = 2
             end if
-            nu = rlv(jl, i, j)/w(il, i, j, irho)
+            nu = rlv(il, i, j)/w(il, i, j, irho)
             tmpd = one/(rkwbeta1*d2wall(il, ii, jj)**2)
             bmti2(i, j, itu1, itu1) = one
             bmti2(i, j, itu2, itu2) = one
